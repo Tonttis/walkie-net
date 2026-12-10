@@ -24,6 +24,7 @@ const S = {
   staticBed: false,
   voxThreshold: 0.10,
   recvVolume: 0.8,
+  duckMusic: true,
   micDenied: false,
   lastBusySound: 0,
 };
@@ -242,6 +243,61 @@ function detachRxChain(c) {
   }
 }
 
+/* ---------------- music ducking (Android audio-focus hack) ---------------- */
+// Android ducks/pauses other apps (Spotify, YouTube…) when something else holds
+// audio focus. Chrome requests focus for a tab while the tab plays audio, so
+// during talk activity we play an inaudible looping tone (-70 dB) through a
+// hidden <audio> element to hold that focus; the music app ducks/pauses, and
+// returns to normal when we stop. How the music app reacts (duck vs pause) is
+// up to it and its version — hence the DUCK MUSIC toggle.
+let duckEl = null;
+let duckTimer = null;
+
+function duckWavBlob() {
+  // 1 s of 220 Hz at amplitude ~8/32767 (≈ -70 dB), 16-bit PCM mono 48 kHz
+  const rate = 48000, n = rate;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(8 * Math.sin(2 * Math.PI * 220 * i / rate)), true);
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+function duckStart() {
+  if (!S.duckMusic) return;
+  if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
+  if (!duckEl) {
+    duckEl = new Audio(URL.createObjectURL(duckWavBlob()));
+    duckEl.loop = true;
+  }
+  duckEl.play().catch(() => {
+    // autoplay blocked: retry on next user gesture
+    document.addEventListener('pointerdown', function retry() {
+      document.removeEventListener('pointerdown', retry);
+      if (duckEl) duckEl.play().catch(() => {});
+    });
+  });
+}
+
+// single source of truth: tone on while anyone talks (self PTT/VOX or remote TX)
+function duckSync() {
+  if (!S.duckMusic) { duckHardStop(); return; }
+  const active = S.txActive || S.remoteTx.size > 0;
+  if (active) { duckStart(); return; }
+  if (!duckEl || duckEl.paused) return;
+  if (duckTimer) clearTimeout(duckTimer);
+  duckTimer = setTimeout(() => { duckTimer = null; if (duckEl) duckEl.pause(); }, 900);
+}
+
+function duckHardStop() {
+  if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
+  if (duckEl && !duckEl.paused) duckEl.pause();
+}
+
 /* ---------------- static bed (local ambience) ---------------- */
 function buildStaticBed() {
   if (!audioCtx || staticGainNode) return;
@@ -427,6 +483,7 @@ function cleanupPeer(id) {
   const c = S.chains.get(id);
   if (c) { detachRxChain(c); S.chains.delete(id); }
   S.remoteTx.delete(id);
+  duckSync();
 }
 
 // Peers created BEFORE the mic came online have no local audio track.
@@ -476,6 +533,7 @@ async function startTX(mode = 'ptt') {
   socket.emit('tx', { active: true });
   updateStatus();
   renderRoster();
+  duckSync();
   sfx.squelch('open'); // sfx last: UI state must never depend on sound effects
 }
 
@@ -487,6 +545,7 @@ function stopTX() {
   socket.emit('tx', { active: false });
   updateStatus();
   renderRoster();
+  duckSync();
   sfx.squelch('close'); // sfx last
 }
 
@@ -670,6 +729,7 @@ function leaveRoom() {
   S.chains.clear();
   S.members.clear();
   S.remoteTx.clear();
+  duckHardStop();
   if (S.txActive) { S.txActive = false; S.txMode = null; if (micTrack) micTrack.enabled = false; }
   S.roomId = null;
   showLobby();
@@ -689,6 +749,7 @@ function bindSocket() {
       S.chains.clear();
       S.members.clear();
       S.remoteTx.clear();
+      duckHardStop();
       socket.emit('join-room', { roomId: S.roomId, userName: myName() }, (res) => {
         if (res && res.ok) { applyRoom(res); toast('RECONNECTED'); }
         else { leaveRoom(); toast('REJOIN FAILED'); }
@@ -723,6 +784,7 @@ function bindSocket() {
     if (active) S.remoteTx.add(from); else S.remoteTx.delete(from);
     renderRoster();
     updateStatus();
+    duckSync();
     sfx.squelch(active ? 'open' : 'close', 0.7); // sfx last
   });
 }
@@ -802,6 +864,12 @@ function bindRoom() {
     LS.set('static', S.staticBed);
     setStatic(S.staticBed);
   });
+  $id('chkDuck').addEventListener('change', (e) => {
+    S.duckMusic = e.target.checked;
+    LS.set('duck', S.duckMusic);
+    if (S.duckMusic) duckSync(); else duckHardStop();
+    toast(S.duckMusic ? 'MUSIC DUCKING ON' : 'MUSIC DUCKING OFF');
+  });
   $id('sens').addEventListener('input', (e) => {
     const v = +e.target.value;
     S.voxThreshold = 0.02 + (v / 100) * 0.28;
@@ -825,10 +893,12 @@ function init() {
   S.radioFx = LS.get('fx', true);
   S.lock = LS.get('lock', true);
   S.staticBed = LS.get('static', false);
+  S.duckMusic = LS.get('duck', true);
   $id('chkVox').checked = S.vox;
   $id('chkFx').checked = S.radioFx;
   $id('chkLock').checked = S.lock;
   $id('chkStatic').checked = S.staticBed;
+  $id('chkDuck').checked = S.duckMusic;
 
   const sens = LS.get('sens', 30);
   $id('sens').value = sens;
@@ -848,7 +918,7 @@ function init() {
 }
 
 // expose a tiny API for manual testing
-window.__wnAPI = { startTX, stopTX, retryMic, state: S, micOnline: () => !!micTrack, mic: () => micTrack, ctx: () => audioCtx, dest: () => destStream, pcs: () => S.pcs };
+window.__wnAPI = { startTX, stopTX, retryMic, state: S, micOnline: () => !!micTrack, mic: () => micTrack, ctx: () => audioCtx, dest: () => destStream, pcs: () => S.pcs, duck: () => !!(duckEl && !duckEl.paused) };
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', init);
