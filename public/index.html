@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#14100b">
+<meta name="description" content="WALKIE//NET — retro walkie-talkie rooms in your browser. Push-to-talk, hands-free VOX, radio FX.">
+<title>WALKIE//NET — retro walkie talkie</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>📻</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="crt" aria-hidden="true"></div>
+
+<div id="app">
+  <header>
+    <div class="logo">WALKIE<span>//</span>NET</div>
+    <div class="pwr"><span id="pwrLed" class="led green"></span>PWR</div>
+  </header>
+
+  <main>
+    <!-- ============ LOBBY ============ -->
+    <section id="lobby" class="view">
+      <div class="panel">
+        <div class="grille" aria-hidden="true"></div>
+
+        <label class="field">
+          <span class="field-label">CALLSIGN</span>
+          <input id="nameInput" maxlength="12" placeholder="e.g. BIG_MIKE" autocomplete="off" spellcheck="false">
+        </label>
+
+        <div class="section-label">ACTIVE CHANNELS <span id="roomCount" class="dim"></span></div>
+        <div id="roomList" class="rooms"></div>
+
+        <div class="section-label">OPEN A NEW CHANNEL</div>
+        <div class="create-row">
+          <input id="roomNameInput" maxlength="24" placeholder="CHANNEL NAME (OPTIONAL)" autocomplete="off" spellcheck="false">
+          <button id="createBtn" class="btn amber">OPEN</button>
+        </div>
+
+        <p class="hint">🎧 HEADPHONES RECOMMENDED · HOLD <b>SPACE</b> OR THE BIG RED BUTTON TO TALK</p>
+      </div>
+    </section>
+
+    <!-- ============ ROOM ============ -->
+    <section id="room" class="view hidden">
+      <div class="panel">
+        <div class="room-head">
+          <span id="roomLabel">CH 00</span>
+          <span class="conn"><span id="connDot" class="led green"></span><span id="connText">LIVE</span></span>
+        </div>
+
+        <div id="roster" class="roster"></div>
+        <div id="statusLine" class="status">○ CHANNEL CLEAR — HOLD TO TALK</div>
+        <div id="micWarn" class="warn hidden">⚠ MICROPHONE UNAVAILABLE — YOU CAN LISTEN, BUT NOT TALK</div>
+
+        <div class="ptt-wrap">
+          <button id="pttBtn" aria-label="Push to talk"><span id="pttLabel">HOLD<br>TO TALK</span></button>
+          <div id="voxMeter" aria-hidden="true"><div id="voxFill"></div></div>
+        </div>
+
+        <div class="toggles">
+          <label class="tog"><span>HANDS-FREE · VOX</span><input type="checkbox" id="chkVox"><span class="sw"></span></label>
+          <label class="tog"><span>RADIO FX</span><input type="checkbox" id="chkFx" checked><span class="sw"></span></label>
+          <label class="tog"><span>CHANNEL LOCK · HALF-DUPLEX</span><input type="checkbox" id="chkLock" checked><span class="sw"></span></label>
+          <label class="tog"><span>STATIC BED</span><input type="checkbox" id="chkStatic"><span class="sw"></span></label>
+        </div>
+
+        <div class="sliders">
+          <div class="slider-row"><span>VOX SENS</span><input type="range" id="sens" min="0" max="100" value="30"><b id="sensVal">30</b></div>
+          <div class="slider-row"><span>VOLUME</span><input type="range" id="vol" min="0" max="100" value="80"><b id="volVal">80</b></div>
+        </div>
+
+        <button id="leaveBtn" class="btn ghost">⏻ END CONTACT</button>
+      </div>
+    </section>
+  </main>
+
+  <footer>WEBRTC · MESH P2P · NO ACCOUNTS · MAX 8 PER CHANNEL</footer>
+</div>
+
+<div id="toast" role="status"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
