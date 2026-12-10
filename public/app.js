@@ -207,29 +207,39 @@ function applyTxFx() {
   nodes.lp.frequency.setTargetAtTime(on ? 2800 : 14000, t, 0.03);
   nodes.lp.Q.setTargetAtTime(on ? 1.1 : 0.7, t, 0.03);
   nodes.shaper.curve = curveFor(on ? 'radio' : 'clean');
-  S.chains.forEach((c, id) => applyRxFilter(id));
 }
 
 /* ---------------- received-audio chains ---------------- */
+// REMOTE WebRTC audio must play through a plain <audio> element. On current
+// Chrome builds, routing a remote track through WebAudio renders pure silence:
+// createMediaStreamSource(remoteTrack) => 0, and createMediaElementSource(el)
+// on a remote-playing element => 0 too (while the element itself plays fine).
+// So: no WebAudio nodes on the RX path — volume via el.volume, and the radio
+// effect is applied on the TX side (applyTxFx), which both parties hear.
 function attachRx(id, stream) {
-  if (S.chains.has(id) || !audioCtx) return;
-  const src = audioCtx.createMediaStreamSource(stream);
-  const hp = filt('highpass');
-  const lp = filt('lowpass');
-  const gn = g(S.recvVolume);
-  src.connect(hp); hp.connect(lp); lp.connect(gn); gn.connect(audioCtx.destination);
-  S.chains.set(id, { src, hp, lp, g: gn });
-  applyRxFilter(id);
+  if (S.chains.has(id)) return;
+  const el = document.createElement('audio');
+  el.srcObject = stream;
+  el.autoplay = true;
+  el.volume = S.recvVolume;
+  document.body.appendChild(el);
+  el.play().catch(() => {
+    // autoplay blocked: retry on the next user gesture (mobile browsers)
+    document.addEventListener('pointerdown', function retry() {
+      document.removeEventListener('pointerdown', retry);
+      el.play().catch(() => {});
+    });
+  });
+  S.chains.set(id, { el });
 }
 
-function applyRxFilter(id) {
-  const c = S.chains.get(id);
-  if (!c || !audioCtx) return;
-  const t = audioCtx.currentTime;
-  c.hp.frequency.setTargetAtTime(S.radioFx ? 380 : 40, t, 0.03);
-  c.hp.Q.setTargetAtTime(S.radioFx ? 0.8 : 0.7, t, 0.03);
-  c.lp.frequency.setTargetAtTime(S.radioFx ? 2800 : 14000, t, 0.03);
-  c.lp.Q.setTargetAtTime(S.radioFx ? 1.0 : 0.7, t, 0.03);
+function detachRxChain(c) {
+  if (!c) return;
+  if (c.el) {
+    try { c.el.pause(); } catch (e) {}
+    try { c.el.srcObject = null; } catch (e) {}
+    try { c.el.remove(); } catch (e) {}
+  }
 }
 
 /* ---------------- static bed (local ambience) ---------------- */
@@ -353,11 +363,17 @@ function newPeer(id, initiator) {
     if (e.candidate) socket.emit('signal', { to: id, data: { candidate: e.candidate } });
   };
   pc.ontrack = (e) => {
-    if (e.streams[0]) attachRx(id, e.streams[0]);
+    // e.streams can be EMPTY on some browsers (WebKit/Safari quirk) — fall back to
+    // a synthetic stream so the receive chain is always built
+    const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+    attachRx(id, stream);
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') setLink(true);
-    else if (pc.connectionState === 'failed') setLink(false);
+    else if (pc.connectionState === 'failed') {
+      setLink(false);
+      toast('PEER LINK FAILED — STRICT NETWORK/NAT? (TURN MAY BE NEEDED)');
+    }
   };
 
   if (initiator && micTrack) pc.addTrack(micTrack, destStream.stream);
@@ -385,6 +401,17 @@ async function handleSignal({ from, data }) {
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         socket.emit('signal', { to: from, data: { sdp: pc.localDescription } });
+        // The joiner offered WITH their mic, but this side answered sendless —
+        // without this the link is one-way (joiner hears nobody). Add our mic
+        // and renegotiate with a fresh offer.
+        if (micTrack && !pc.getSenders().some((s) => s.track)) {
+          try {
+            pc.addTrack(micTrack, destStream.stream);
+            const offer2 = await pc.createOffer();
+            await pc.setLocalDescription(offer2);
+            socket.emit('signal', { to: from, data: { sdp: pc.localDescription } });
+          } catch (e) { console.warn('responder renegotiation failed', e); }
+        }
       } else {
         await pc.setRemoteDescription(data.sdp);
       }
@@ -398,7 +425,7 @@ function cleanupPeer(id) {
   const pc = S.pcs.get(id);
   if (pc) { try { pc.close(); } catch (e) {} S.pcs.delete(id); }
   const c = S.chains.get(id);
-  if (c) { try { c.src.disconnect(); } catch (e) {} S.chains.delete(id); }
+  if (c) { detachRxChain(c); S.chains.delete(id); }
   S.remoteTx.delete(id);
 }
 
@@ -639,7 +666,7 @@ function leaveRoom() {
   socket.emit('leave-room');
   S.pcs.forEach((pc) => { try { pc.close(); } catch (e) {} });
   S.pcs.clear();
-  S.chains.forEach((c) => { try { c.src.disconnect(); } catch (e) {} });
+  S.chains.forEach((c) => detachRxChain(c));
   S.chains.clear();
   S.members.clear();
   S.remoteTx.clear();
@@ -658,7 +685,7 @@ function bindSocket() {
       // wipe stale peer state, then rejoin
       S.pcs.forEach((pc) => { try { pc.close(); } catch (e) {} });
       S.pcs.clear();
-      S.chains.forEach((c) => { try { c.src.disconnect(); } catch (e) {} });
+      S.chains.forEach((c) => detachRxChain(c));
       S.chains.clear();
       S.members.clear();
       S.remoteTx.clear();
@@ -784,7 +811,7 @@ function bindRoom() {
   $id('vol').addEventListener('input', (e) => {
     const v = +e.target.value;
     S.recvVolume = v / 100;
-    S.chains.forEach((c) => { c.g.gain.value = S.recvVolume; });
+    S.chains.forEach((c) => { if (c.el) c.el.volume = S.recvVolume; });
     $id('volVal').textContent = v;
     LS.set('vol', v);
   });
@@ -821,7 +848,7 @@ function init() {
 }
 
 // expose a tiny API for manual testing
-window.__wnAPI = { startTX, stopTX, retryMic, state: S, micOnline: () => !!micTrack };
+window.__wnAPI = { startTX, stopTX, retryMic, state: S, micOnline: () => !!micTrack, mic: () => micTrack, ctx: () => audioCtx, dest: () => destStream, pcs: () => S.pcs };
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', init);
