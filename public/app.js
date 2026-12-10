@@ -250,8 +250,14 @@ function detachRxChain(c) {
 // hidden <audio> element to hold that focus; the music app ducks/pauses, and
 // returns to normal when we stop. How the music app reacts (duck vs pause) is
 // up to it and its version — hence the DUCK MUSIC toggle.
+// The companion APK injects window.AndroidDuck.setDucking(0|1); when present we
+// use proper native audio focus instead of the tone hack (see duckSync).
 let duckEl = null;
 let duckTimer = null;
+
+function nativeDuck() {
+  try { return !!(window.AndroidDuck && window.AndroidDuck.setDucking); } catch (e) { return false; }
+}
 
 function duckWavBlob() {
   // 1 s of 220 Hz at amplitude ~8/32767 (≈ -70 dB), 16-bit PCM mono 48 kHz
@@ -287,6 +293,15 @@ function duckStart() {
 function duckSync() {
   if (!S.duckMusic) { duckHardStop(); return; }
   const active = S.txActive || S.remoteTx.size > 0;
+  if (nativeDuck()) {
+    // Companion APK: the native side holds proper audio focus
+    // (AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) — skip the tone hack entirely so the
+    // two focus requests can't fight each other.
+    if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
+    if (duckEl && !duckEl.paused) duckEl.pause();
+    try { window.AndroidDuck.setDucking(active ? 1 : 0); } catch (e) {}
+    return;
+  }
   if (active) { duckStart(); return; }
   if (!duckEl || duckEl.paused) return;
   if (duckTimer) clearTimeout(duckTimer);
@@ -296,6 +311,7 @@ function duckSync() {
 function duckHardStop() {
   if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
   if (duckEl && !duckEl.paused) duckEl.pause();
+  if (nativeDuck()) { try { window.AndroidDuck.setDucking(0); } catch (e) {} }
 }
 
 /* ---------------- static bed (local ambience) ---------------- */
