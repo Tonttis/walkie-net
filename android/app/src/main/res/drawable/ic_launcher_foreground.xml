@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Retro walkie-talkie, amber on transparent. Artwork kept inside the
+     adaptive-icon safe zone (center 66 of 108). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- antenna -->
+    <path android:fillColor="#FFB347" android:pathData="M51,24 h6 v22 h-6 z" />
+    <path android:fillColor="#FFB347" android:pathData="M54,21.5 a4,4 0 1,0 0,8 a4,4 0 1,0 0,-8 z" />
+    <!-- body -->
+    <path android:fillColor="#FFB347" android:pathData="M40,46 h28 a6,6 0 0 1 6,6 v28 a6,6 0 0 1 -6,6 h-28 a6,6 0 0 1 -6,-6 v-28 a6,6 0 0 1 6,-6 z" />
+    <!-- speaker grille -->
+    <path android:fillColor="#241812" android:pathData="M40,52 h28 v4 h-28 z" />
+    <path android:fillColor="#241812" android:pathData="M40,59 h28 v4 h-28 z" />
+    <path android:fillColor="#241812" android:pathData="M40,66 h28 v4 h-28 z" />
+    <!-- knob -->
+    <path android:fillColor="#241812" android:pathData="M65,71 a5,5 0 1,0 0,10 a5,5 0 1,0 0,-10 z" />
+    <!-- TX led -->
+    <path android:fillColor="#57E389" android:pathData="M43,72.5 a3.5,3.5 0 1,0 0,7 a3.5,3.5 0 1,0 0,-7 z" />
+</vector>

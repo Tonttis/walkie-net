@@ -348,6 +348,49 @@ input[type="range"]::-moz-range-thumb {
   #pttBtn { font-size: 11px; }
 }
 
+/* ---------- compact mobile: everything fits without scrolling ---------- */
+@media (max-width: 540px) {
+  body { font-size: 18px; }
+  #app { padding: 8px 8px calc(6px + env(safe-area-inset-bottom)); }
+  header { padding: 2px 2px 8px; }
+  .logo { font-size: 13px; }
+  .pwr { font-size: 8px; }
+  footer { display: none; }
+  .panel { padding: 14px 12px; border-radius: 14px; }
+  .grille { display: none; }
+  .field { margin-bottom: 12px; }
+  .section-label { margin-top: 12px; font-size: 8px; }
+  #nameInput, #roomNameInput { font-size: 18px; padding: 6px 10px; }
+  #roomList { max-height: 30vh; overflow-y: auto; }
+  .hint { margin-top: 10px; font-size: 13px; }
+  .room-head { margin-bottom: 8px; }
+  .roster { max-height: 92px; overflow-y: auto; margin-bottom: 8px; gap: 6px; }
+  .chip { font-size: 16px; padding: 3px 10px; }
+  .status { min-height: 22px; font-size: 18px; margin-bottom: 2px; }
+  .ptt-wrap { gap: 8px; padding: 6px 0 10px; }
+  #pttBtn { width: min(48vw, 180px); border-width: 5px; font-size: 11px; }
+  #voxMeter { width: min(64vw, 240px); height: 10px; }
+  .toggles { display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px; margin-top: 2px; }
+  .tog { padding: 6px 2px; font-size: 13px; letter-spacing: 0; }
+  .sw { width: 40px; height: 21px; }
+  .sw::after { width: 14px; height: 14px; }
+  .tog input:checked + .sw::after { left: 21px; }
+  .sliders { padding: 8px 2px 0; gap: 6px; }
+  .slider-row { font-size: 14px; gap: 8px; }
+  .slider-row span { width: 78px; }
+  input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; }
+  .btn.ghost { margin-top: 10px; padding: 8px 12px; font-size: 9px; }
+}
+
+/* very short viewports (small phones with browser chrome): tighten further */
+@media (max-width: 540px) and (max-height: 680px) {
+  #pttBtn { width: min(42vw, 150px); font-size: 10px; }
+  .tog { padding: 4px 2px; font-size: 12px; }
+  .status { min-height: 18px; font-size: 16px; }
+  .roster { max-height: 64px; }
+  .sliders { gap: 4px; padding-top: 6px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
