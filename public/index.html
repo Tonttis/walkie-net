@@ -55,7 +55,11 @@
 
         <div id="roster" class="roster"></div>
         <div id="statusLine" class="status">○ CHANNEL CLEAR — HOLD TO TALK</div>
-        <div id="micWarn" class="warn hidden">⚠ MICROPHONE UNAVAILABLE — YOU CAN LISTEN, BUT NOT TALK</div>
+        <div id="micWarn" class="warn hidden">
+          <div class="warn-msg">⚠ MICROPHONE UNAVAILABLE — YOU CAN LISTEN, BUT NOT TALK</div>
+          <div id="micReason" class="warn-reason"></div>
+          <button id="micRetryBtn" class="btn small amber">⟳ RETRY MIC</button>
+        </div>
 
         <div class="ptt-wrap">
           <button id="pttBtn" aria-label="Push to talk"><span id="pttLabel">HOLD<br>TO TALK</span></button>

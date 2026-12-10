@@ -72,46 +72,130 @@ function getNoise(sec = 2) {
   return noiseBuf;
 }
 
+function micErrorInfo(err) {
+  if (err && err.userMsg) return err.userMsg;
+  const n = (err && err.name) || '';
+  if (n === 'NotAllowedError' || n === 'SecurityError') {
+    return 'BLOCKED BY BROWSER — OPEN THE 🔒/⚙ ICON NEXT TO THE URL, SET MICROPHONE TO "ALLOW", THEN RETRY';
+  }
+  if (n === 'NotFoundError' || n === 'DevicesNotFoundError') return 'NO MICROPHONE DEVICE FOUND';
+  if (n === 'NotReadableError' || n === 'TrackStartError' || n === 'AbortError') {
+    return 'MICROPHONE IS IN USE BY ANOTHER APP OR TAB — CLOSE IT AND RETRY';
+  }
+  if (n === 'OverconstrainedError' || n === 'NotSupportedError') return 'REQUESTED AUDIO MODE UNSUPPORTED — RETRY';
+  if (n === 'NonSecureContext') return 'NOT A SECURE CONTEXT — MICROPHONE ONLY WORKS ON HTTPS (OR LOCALHOST)';
+  return n + ': ' + ((err && err.message) || 'UNKNOWN ERROR');
+}
+
+function showMicWarn(err) {
+  S.micDenied = true;
+  const reason = $id('micReason');
+  if (reason) reason.textContent = micErrorInfo(err);
+  $id('micWarn').classList.remove('hidden');
+  toast('MICROPHONE BLOCKED — LISTENING ONLY');
+}
+
+async function acquireMic() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const e = new Error('navigator.mediaDevices is undefined');
+    e.name = 'NonSecureContext';
+    throw e;
+  }
+  // ladder: try DSP constraints first (nicer radio audio), then plain mode —
+  // some mobile browsers throw OverconstrainedError/NotSupportedError on processing flags
+  const attempts = [
+    { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false },
+    { audio: true, video: false },
+  ];
+  let last = null;
+  for (const c of attempts) {
+    try { return await navigator.mediaDevices.getUserMedia(c); }
+    catch (e) { last = e; console.warn('getUserMedia failed:', e && e.name, e && e.message); }
+  }
+  throw last;
+}
+
+function buildTxChain(stream) {
+  // tear down any stale chain (mic retry rebuilds)
+  try { Object.values(nodes).forEach((n) => { try { n.disconnect(); } catch (e) {} }); } catch (e) {}
+  const src = audioCtx.createMediaStreamSource(stream);
+  const input = g(1);
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  const hp = filt('highpass');
+  const lp = filt('lowpass');
+  const shaper = audioCtx.createWaveShaper();
+  shaper.oversample = '2x';
+  const tx = g(1);
+  destStream = audioCtx.createMediaStreamDestination();
+
+  src.connect(input);
+  input.connect(analyser);              // VOX tap (analyser passes through)
+  input.connect(hp); hp.connect(lp); lp.connect(shaper); shaper.connect(tx); tx.connect(destStream);
+
+  micTrack = destStream.stream.getAudioTracks()[0];
+  micTrack.enabled = false;             // start muted; PTT/VOX opens the gate
+  nodes = { src, input, analyser, hp, lp, shaper, tx };
+  applyTxFx();
+  startMeterLoop();
+}
+
 async function ensureAudio() {
   if (audioCtx) { try { await audioCtx.resume(); } catch (e) {} return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   audioCtx = new AC();
   try { try { await audioCtx.resume(); } catch (e) {} } catch (e) {}
 
-  // --- microphone -> FX chain -> MediaStreamDestination (what peers hear) ---
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      video: false,
-    });
-    const src = audioCtx.createMediaStreamSource(stream);
-    const input = g(1);
-    const analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
-    const hp = filt('highpass');
-    const lp = filt('lowpass');
-    const shaper = audioCtx.createWaveShaper();
-    shaper.oversample = '2x';
-    const tx = g(1);
-    destStream = audioCtx.createMediaStreamDestination();
-
-    src.connect(input);
-    input.connect(analyser);              // VOX tap (analyser passes through)
-    input.connect(hp); hp.connect(lp); lp.connect(shaper); shaper.connect(tx); tx.connect(destStream);
-
-    micTrack = destStream.getAudioTracks()[0];
-    micTrack.enabled = false;             // start muted; PTT/VOX opens the gate
-    nodes = { src, input, analyser, hp, lp, shaper, tx };
-    applyTxFx();
-    startMeterLoop();
+    buildTxChain(await acquireMic());
   } catch (err) {
     console.warn('mic unavailable:', err);
-    S.micDenied = true;
-    $id('micWarn').classList.remove('hidden');
-    toast('MICROPHONE BLOCKED — LISTENING ONLY');
+    showMicWarn(err);
   }
 
   buildStaticBed();
+}
+
+let micRetrying = false;
+async function retryMic() {
+  if (micRetrying) return !!micTrack;
+  if (!audioCtx) await ensureAudio();
+  if (micTrack) return true;
+  micRetrying = true;
+  try {
+    try { await audioCtx.resume(); } catch (e) {}
+    let stream;
+    try { stream = await acquireMic(); }
+    catch (err) { console.warn('mic retry failed:', err); showMicWarn(err); return false; }
+    try { if (micTrack) micTrack.stop(); } catch (e) {}
+    try {
+      buildTxChain(stream);
+    } catch (err) {
+      console.warn('tx chain build failed:', err);
+      const e2 = new Error(String((err && err.message) || err));
+      e2.name = 'GraphError';
+      showMicWarn(e2);
+      return false;
+    }
+    S.micDenied = false;
+    $id('micWarn').classList.add('hidden');
+    toast('MIC ONLINE — YOU CAN TALK');
+    renegotiateAllPeers();
+    return true;
+  } finally {
+    micRetrying = false;
+  }
+}
+
+function watchMicPermission() {
+  // if the browser reports the mic permission was granted later (user changed site
+  // settings while the page was open), re-acquire the mic automatically
+  try {
+    if (!navigator.permissions || !navigator.permissions.query) return;
+    navigator.permissions.query({ name: 'microphone' }).then((st) => {
+      st.onchange = () => { if (st.state === 'granted' && !micTrack) retryMic(); };
+    }).catch(() => {}); // Firefox/Safari don't support 'microphone' — skip silently
+  } catch (e) {}
 }
 
 function applyTxFx() {
@@ -183,6 +267,9 @@ const sfx = {
     src.buffer = getNoise(1);
     const bp = filt('bandpass');
     const gn = g(0.0001);
+    src.connect(bp); bp.connect(gn); gn.connect(sfxOut());
+    // start() MUST come before stop() is scheduled — stop-first throws InvalidStateError
+    src.start(t);
     if (kind === 'open') {
       bp.frequency.setValueAtTime(2800, t);
       bp.frequency.exponentialRampToValueAtTime(600, t + 0.13);
@@ -207,8 +294,6 @@ const sfx = {
       gn.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
       src.stop(t + 0.1);
     }
-    src.connect(bp); bp.connect(gn); gn.connect(sfxOut());
-    src.start(t);
   },
 
   /** tiny mechanical click for the PTT press */
@@ -275,7 +360,7 @@ function newPeer(id, initiator) {
     else if (pc.connectionState === 'failed') setLink(false);
   };
 
-  if (initiator && micTrack) pc.addTrack(micTrack, destStream);
+  if (initiator && micTrack) pc.addTrack(micTrack, destStream.stream);
 
   if (initiator) {
     (async () => {
@@ -317,18 +402,54 @@ function cleanupPeer(id) {
   S.remoteTx.delete(id);
 }
 
+// Peers created BEFORE the mic came online have no local audio track.
+// Add it now and renegotiate; the remote's handleSignal answers the offer.
+function renegotiateAllPeers() {
+  if (!micTrack || !destStream) return;
+  for (const [id, pc] of S.pcs) {
+    let has = false;
+    try { has = pc.getSenders().some((s) => s.track === micTrack); } catch (e) {}
+    if (has) continue;
+    try {
+      pc.addTrack(micTrack, destStream.stream);
+      (async () => {
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socket.emit('signal', { to: id, data: { sdp: pc.localDescription } });
+        } catch (e) { console.warn('renegotiate failed', e); }
+      })();
+    } catch (e) { console.warn('addTrack failed', e); }
+  }
+}
+
 /* ---------------- transmit control ---------------- */
-function startTX(mode = 'ptt') {
+let pttHeld = false;
+async function startTX(mode = 'ptt') {
   if (S.view !== 'room' || S.txActive) return;
-  if (!micTrack) { toast('NO MICROPHONE — CANNOT TRANSMIT'); return; }
+  if (!micTrack) {
+    // don't give up permanently: the mic may come online later (permission granted
+    // late, device freed). Attempt recovery, throttled to avoid prompt spam.
+    const now = performance.now();
+    if (now - (startTX._lastTry || 0) > 2500) {
+      startTX._lastTry = now;
+      toast('MIC OFFLINE — RETRYING…');
+      const ok = await retryMic();
+      if (!ok || !micTrack) { toast('NO MICROPHONE — CANNOT TRANSMIT'); return; }
+    } else {
+      toast('NO MICROPHONE — CANNOT TRANSMIT');
+      return;
+    }
+  }
+  if (mode === 'ptt' && !pttHeld) return; // user already released while retrying
   if (S.lock && S.remoteTx.size > 0) { busyFlash(); return; }
   S.txActive = true;
   S.txMode = mode;
   micTrack.enabled = true;
   socket.emit('tx', { active: true });
-  sfx.squelch('open');
   updateStatus();
   renderRoster();
+  sfx.squelch('open'); // sfx last: UI state must never depend on sound effects
 }
 
 function stopTX() {
@@ -337,9 +458,9 @@ function stopTX() {
   S.txMode = null;
   if (micTrack) micTrack.enabled = false;
   socket.emit('tx', { active: false });
-  sfx.squelch('close');
   updateStatus();
   renderRoster();
+  sfx.squelch('close'); // sfx last
 }
 
 function busyFlash() {
@@ -356,6 +477,8 @@ function busyFlash() {
 
 /* ---------------- VOX (hands-free) + level meter ---------------- */
 function startMeterLoop() {
+  if (startMeterLoop._on) return; // mic retry must not stack duplicate loops
+  startMeterLoop._on = true;
   const buf = new Uint8Array(nodes.analyser.fftSize);
   const fill = $id('voxFill');
   const tick = () => {
@@ -572,8 +695,8 @@ function bindSocket() {
     m.tx = active;
     if (active) S.remoteTx.add(from); else S.remoteTx.delete(from);
     renderRoster();
-    sfx.squelch(active ? 'open' : 'close', 0.7);
     updateStatus();
+    sfx.squelch(active ? 'open' : 'close', 0.7); // sfx last
   });
 }
 
@@ -584,10 +707,12 @@ function bindPTT() {
     e.preventDefault();
     try { btn.setPointerCapture(e.pointerId); } catch (err) {}
     sfx.click();
+    pttHeld = true;
     startTX('ptt');
   };
   const up = (e) => {
     e.preventDefault();
+    pttHeld = false;
     if (S.txMode === 'ptt') stopTX();
   };
   btn.addEventListener('pointerdown', down);
@@ -601,15 +726,16 @@ function bindPTT() {
       if (tag === 'input' || tag === 'textarea') return;
       e.preventDefault();
       sfx.click();
+      pttHeld = true;
       startTX('ptt');
     }
   });
   window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') pttHeld = false;
     if (e.code === 'Space' && S.txMode === 'ptt') stopTX();
   });
-
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && S.txMode === 'ptt') stopTX();
+    if (document.hidden) { pttHeld = false; if (S.txMode === 'ptt') stopTX(); }
   });
 }
 
@@ -625,6 +751,7 @@ function bindLobby() {
 }
 
 function bindRoom() {
+  $id('micRetryBtn').addEventListener('click', () => { retryMic(); });
   $id('chkVox').addEventListener('change', (e) => {
     S.vox = e.target.checked;
     voxHoldStart = 0;
@@ -690,10 +817,11 @@ function init() {
   bindRoom();
   bindPTT();
   bindSocket();
+  watchMicPermission();
 }
 
 // expose a tiny API for manual testing
-window.__wnAPI = { startTX, stopTX, state: S };
+window.__wnAPI = { startTX, stopTX, retryMic, state: S, micOnline: () => !!micTrack };
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', init);
